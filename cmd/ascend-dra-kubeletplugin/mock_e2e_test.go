@@ -33,7 +33,6 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/dynamic-resource-allocation/kubeletplugin"
 	"k8s.io/dynamic-resource-allocation/resourceslice"
-	"k8s.io/kubernetes/pkg/kubelet/checkpointmanager"
 
 	configapi "github.com/Project-HAMi/hami-dra-driver/api/project-hami.io/resource/npu/v1alpha1"
 	"github.com/Project-HAMi/hami-dra-driver/pkg/consts"
@@ -202,14 +201,13 @@ func newMockE2EDriver(t *testing.T) (*driver, *fakePluginHelper, string) {
 	require.NoError(t, err)
 	require.NoError(t, cdi.CreateCommonSpecFile())
 
-	cpManager, err := checkpointmanager.NewCheckpointManager(config.DriverPluginPath())
-	require.NoError(t, err)
-	require.NoError(t, cpManager.CreateCheckpoint(DriverPluginCheckpointFile, newCheckpoint()))
-
+	decoder, encoder := checkpointSerializer()
 	state := &DeviceState{
 		cdi:               cdi,
 		allocatable:       allocatable,
-		checkpointManager: cpManager,
+		checkpointPath:    filepath.Join(config.DriverPluginPath(), DriverPluginCheckpointFile),
+		checkpointDecoder: decoder,
+		checkpointEncoder: encoder,
 		vnpuManager:       vnpuManager,
 		libvNPUHostPath:   filepath.Join(t.TempDir(), "hami-vnpu-core"),
 	}
@@ -317,14 +315,14 @@ func claimSpecContains(t *testing.T, root, claimUID string) bool {
 
 func assertPreparedClaimExists(t *testing.T, state *DeviceState, claimUID string) {
 	t.Helper()
-	checkpoint := newCheckpoint()
-	require.NoError(t, state.checkpointManager.GetCheckpoint(DriverPluginCheckpointFile, checkpoint))
-	require.Contains(t, checkpoint.V1.PreparedClaims, claimUID)
+	checkpoint, err := state.getCheckpoint()
+	require.NoError(t, err)
+	require.Contains(t, checkpoint.PreparedClaims, claimUID)
 }
 
 func assertPreparedClaimMissing(t *testing.T, state *DeviceState, claimUID string) {
 	t.Helper()
-	checkpoint := newCheckpoint()
-	require.NoError(t, state.checkpointManager.GetCheckpoint(DriverPluginCheckpointFile, checkpoint))
-	require.NotContains(t, checkpoint.V1.PreparedClaims, claimUID)
+	checkpoint, err := state.getCheckpoint()
+	require.NoError(t, err)
+	require.NotContains(t, checkpoint.PreparedClaims, claimUID)
 }

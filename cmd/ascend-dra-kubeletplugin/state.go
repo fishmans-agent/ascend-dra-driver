@@ -20,7 +20,6 @@ import (
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 	drapbv1 "k8s.io/kubelet/pkg/apis/dra/v1"
-	"k8s.io/kubernetes/pkg/kubelet/checkpointmanager"
 	"k8s.io/utils/ptr"
 
 	"github.com/Project-HAMi/hami-dra-driver/pkg/consts"
@@ -119,7 +118,9 @@ type DeviceState struct {
 	manager             *AscendManager
 	cdi                 *CDIHandler
 	allocatable         AllocatableDevices
-	checkpointManager   checkpointmanager.CheckpointManager
+	checkpointPath      string
+	checkpointDecoder   runtime.Decoder
+	checkpointEncoder   runtime.Encoder
 	vnpuManager         *VNPUManager
 	libvNPUHostPath     string
 }
@@ -161,16 +162,19 @@ func NewDeviceState(config *Config) (*DeviceState, error) {
 		return nil, fmt.Errorf("unable to create CDI spec file for common edits: %v", err)
 	}
 
-	checkpointManager, err := checkpointmanager.NewCheckpointManager(config.DriverPluginPath())
-	if err != nil {
-		return nil, fmt.Errorf("unable to create checkpoint manager: %v", err)
+	checkpointPath := filepath.Join(config.DriverPluginPath(), DriverPluginCheckpointFile)
+	checkpointDecoder, checkpointEncoder := checkpointSerializer()
+	if err := migrateLegacyCheckpoint(checkpointPath, checkpointEncoder); err != nil {
+		return nil, fmt.Errorf("unable to migrate legacy checkpoint: %w", err)
 	}
 
 	state := &DeviceState{
 		manager:           manager,
 		cdi:               cdi,
 		allocatable:       allocatable,
-		checkpointManager: checkpointManager,
+		checkpointPath:    checkpointPath,
+		checkpointDecoder: checkpointDecoder,
+		checkpointEncoder: checkpointEncoder,
 		vnpuManager:       vnpuManager,
 		libvNPUHostPath:   defaultLibvNPUHostPath,
 	}
@@ -183,35 +187,27 @@ func NewDeviceState(config *Config) (*DeviceState, error) {
 		})
 	}
 
-	checkpoints, err := state.checkpointManager.ListCheckpoints()
-	if err != nil {
-		return nil, fmt.Errorf("unable to list checkpoints: %v", err)
-	}
-
-	for _, c := range checkpoints {
-		if c == DriverPluginCheckpointFile {
-			checkpoint := newCheckpoint()
-			if err := state.checkpointManager.GetCheckpoint(DriverPluginCheckpointFile, checkpoint); err != nil {
-				return nil, fmt.Errorf("restore prepared claims: %w", err)
-			}
-			if checkpoint.V1 == nil {
-				return nil, fmt.Errorf("checkpoint has no prepared claim state")
-			}
-			state.setPreparedClaims(checkpoint.V1.PreparedClaims)
-			if vnpuManager != nil {
-				if err := CreatePredefinedDeviceClasses(vnpuManager); err != nil {
-					log.Printf("Failed to create predefined DeviceClasses: %v", err)
-				}
-			}
-			return state, nil
+	if _, err := os.Stat(checkpointPath); err == nil {
+		checkpoint, err := state.getCheckpoint()
+		if err != nil {
+			return nil, fmt.Errorf("restore prepared claims: %w", err)
 		}
+		state.setPreparedClaims(checkpoint.PreparedClaims)
+		if vnpuManager != nil {
+			if err := CreatePredefinedDeviceClasses(vnpuManager); err != nil {
+				log.Printf("Failed to create predefined DeviceClasses: %v", err)
+			}
+		}
+		return state, nil
+	} else if !os.IsNotExist(err) {
+		return nil, fmt.Errorf("unable to stat checkpoint: %v", err)
 	}
 
-	checkpoint := newCheckpoint()
-	if err := state.checkpointManager.CreateCheckpoint(DriverPluginCheckpointFile, checkpoint); err != nil {
+	checkpoint := newCheckpointState()
+	if err := state.putCheckpoint(checkpoint); err != nil {
 		return nil, fmt.Errorf("unable to sync to checkpoint: %v", err)
 	}
-	state.setPreparedClaims(checkpoint.V1.PreparedClaims)
+	state.setPreparedClaims(checkpoint.PreparedClaims)
 	if vnpuManager != nil {
 		go func() {
 			if err := CreatePredefinedDeviceClasses(vnpuManager); err != nil {
@@ -228,11 +224,11 @@ func (s *DeviceState) Prepare(claim *resourceapi.ResourceClaim) ([]*drapbv1.Devi
 
 	claimUID := string(claim.UID)
 
-	checkpoint := newCheckpoint()
-	if err := s.checkpointManager.GetCheckpoint(DriverPluginCheckpointFile, checkpoint); err != nil {
+	checkpoint, err := s.getCheckpoint()
+	if err != nil {
 		return nil, fmt.Errorf("unable to sync from checkpoint: %v", err)
 	}
-	preparedClaims := checkpoint.V1.PreparedClaims
+	preparedClaims := checkpoint.PreparedClaims
 
 	if preparedClaims[claimUID] != nil {
 		s.setPreparedClaims(preparedClaims)
@@ -279,7 +275,7 @@ func (s *DeviceState) Prepare(claim *resourceapi.ResourceClaim) ([]*drapbv1.Devi
 	}
 
 	preparedClaims[claimUID] = preparedDevices
-	if err := s.checkpointManager.CreateCheckpoint(DriverPluginCheckpointFile, checkpoint); err != nil {
+	if err := s.putCheckpoint(checkpoint); err != nil {
 		delete(preparedClaims, claimUID)
 		cdiErr := s.cdi.DeleteClaimSpecFile(claimUID)
 		unprepareErr := s.unprepareDevices(claimUID, preparedDevices)
@@ -303,11 +299,11 @@ func (s *DeviceState) Unprepare(claimUID string) error {
 	s.Lock()
 	defer s.Unlock()
 
-	checkpoint := newCheckpoint()
-	if err := s.checkpointManager.GetCheckpoint(DriverPluginCheckpointFile, checkpoint); err != nil {
+	checkpoint, err := s.getCheckpoint()
+	if err != nil {
 		return fmt.Errorf("unable to sync from checkpoint: %v", err)
 	}
-	preparedClaims := checkpoint.V1.PreparedClaims
+	preparedClaims := checkpoint.PreparedClaims
 	if preparedClaims[claimUID] == nil {
 		s.setPreparedClaims(preparedClaims)
 		if featuregates.Enabled(featuregates.HAMivNPUCore) {
@@ -320,13 +316,13 @@ func (s *DeviceState) Unprepare(claimUID string) error {
 		return fmt.Errorf("unprepare failed: %v", err)
 	}
 
-	err := s.cdi.DeleteClaimSpecFile(claimUID)
+	err = s.cdi.DeleteClaimSpecFile(claimUID)
 	if err != nil {
 		return fmt.Errorf("unable to delete CDI spec file for claim: %v", err)
 	}
 
 	delete(preparedClaims, claimUID)
-	if err := s.checkpointManager.CreateCheckpoint(DriverPluginCheckpointFile, checkpoint); err != nil {
+	if err := s.putCheckpoint(checkpoint); err != nil {
 		return fmt.Errorf("unable to sync to checkpoint: %v", err)
 	}
 	s.setPreparedClaims(preparedClaims)
