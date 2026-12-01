@@ -201,15 +201,14 @@ func newMockE2EDriver(t *testing.T) (*driver, *fakePluginHelper, string) {
 	require.NoError(t, err)
 	require.NoError(t, cdi.CreateCommonSpecFile())
 
-	decoder, encoder := checkpointSerializer()
+	checkpoints, err := newCheckpointStore(config.DriverPluginPath())
+	require.NoError(t, err)
 	state := &DeviceState{
-		cdi:               cdi,
-		allocatable:       allocatable,
-		checkpointPath:    filepath.Join(config.DriverPluginPath(), DriverPluginCheckpointFile),
-		checkpointDecoder: decoder,
-		checkpointEncoder: encoder,
-		vnpuManager:       vnpuManager,
-		libvNPUHostPath:   filepath.Join(t.TempDir(), "hami-vnpu-core"),
+		cdi:             cdi,
+		allocatable:     allocatable,
+		checkpoints:     checkpoints,
+		vnpuManager:     vnpuManager,
+		libvNPUHostPath: filepath.Join(t.TempDir(), "hami-vnpu-core"),
 	}
 	vnpuManager.SetDeviceUpdateCallback(func(deviceName string, physicalNpu *PhysicalNPUState) {
 		state.UpdateAllocatableDevice(deviceName, physicalNpu)

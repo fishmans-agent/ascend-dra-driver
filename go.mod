@@ -6,6 +6,7 @@ toolchain go1.26.2
 
 require (
 	ascend-common v0.0.0
+	github.com/fishing-agents/dra-lib v0.0.0-20261201014942-4d9b0c9b075a
 	github.com/fsnotify/fsnotify v1.9.0
 	github.com/prometheus/client_golang v1.22.0
 	github.com/spf13/pflag v1.0.6

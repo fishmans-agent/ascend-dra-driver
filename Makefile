@@ -208,9 +208,7 @@ verify-helm-release-path:
 	package_line="$$(grep -n 'helm package "$${{ env.CHART_PATH }}" --destination .cr-release-packages' $(HELM_RELEASE_WORKFLOW) | cut -d: -f1)"; \
 	if [ -z "$$show_line" ] || [ -z "$$package_line" ] || [ "$$show_line" -ge "$$package_line" ]; then echo 'GHCR existence check must precede packaging' >&2; exit 1; fi
 
-generate: generate-deepcopy generate-conversion
-
-CHECKPOINT_APIS := $(CURDIR)/internal/api/checkpoint $(CURDIR)/internal/api/checkpoint/v1
+generate: generate-deepcopy
 
 generate-deepcopy: vendor
 	for api in $(APIS); do \
@@ -219,22 +217,6 @@ generate-deepcopy: vendor
 			object:headerFile=$(CURDIR)/hack/boilerplate.generatego.txt \
 			paths=$(CURDIR)/api/$(VENDOR)/resource/$${api}/ \
 			output:object:dir=$(CURDIR)/api/$(VENDOR)/resource/$${api}; \
-	done
-	for api in $(CHECKPOINT_APIS); do \
-		rm -f $${api}/zz_generated.deepcopy.go; \
-		controller-gen \
-			object:headerFile=$(CURDIR)/hack/boilerplate.generatego.txt \
-			paths=$${api}/ \
-			output:object:dir=$${api}; \
-	done
-
-generate-conversion:
-	for api in $(CHECKPOINT_APIS); do \
-		rm -f $${api}/zz_generated.conversion.go; \
-		conversion-gen \
-			--go-header-file=$(CURDIR)/hack/boilerplate.generatego.txt \
-			--output-file=zz_generated.conversion.go \
-			$${api}/; \
 	done
 
 setup-e2e:

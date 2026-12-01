@@ -54,11 +54,12 @@ func checkpointState(t *testing.T) (*DeviceState, PreparedDevices) {
 	edits, err := buildLibvNPUCDIContainerEdits(1<<30, 50, filepath.Join(root, "containers", "claim"))
 	require.NoError(t, err)
 	devices := PreparedDevices{{Device: drapb.Device{DeviceName: "npu-1-0", PoolName: "node"}, ContainerEdits: &cdiapi.ContainerEdits{ContainerEdits: edits}}}
-	decoder, encoder := checkpointSerializer()
+	checkpoints, err := newCheckpointStore(root)
+	require.NoError(t, err)
 	cp := newCheckpointState()
 	cp.PreparedClaims["claim"] = devices
 	state := &DeviceState{cdi: cdi, libvNPUHostPath: root,
-		checkpointPath: filepath.Join(root, DriverPluginCheckpointFile), checkpointDecoder: decoder, checkpointEncoder: encoder,
+		checkpoints: checkpoints,
 		allocatable: AllocatableDevices{"npu-1-0": resourceapi.Device{Name: "npu-1-0", Attributes: map[resourceapi.QualifiedName]resourceapi.DeviceAttribute{
 			consts.DeviceAttributePhysicalID: {IntValue: int64ptr(3)}, consts.DeviceAttributeUUID: {StringValue: strptr("uuid-3")},
 		}}}}
@@ -169,8 +170,8 @@ func TestClaimMetricLifetimesDoNotInterruptOtherClaims(t *testing.T) {
 	require.Error(t, err)
 	require.Equal(t, before, scrape())
 
-	encoder := state.checkpointEncoder
-	state.checkpointEncoder = failingCheckpointEncoder{encoder}
+	checkpoints := state.checkpoints
+	state.checkpoints = failingCheckpointStore{checkpoints}
 	claimC := allocatedClaim("c", "claim-c", "npu-0-0", nil)
 	claimC.Status.Allocation.Devices.Results[0].ConsumedCapacity = libvNPUConsumedCapacity("1Gi", 50)
 	_, err = state.Prepare(claimC)
@@ -178,7 +179,7 @@ func TestClaimMetricLifetimesDoNotInterruptOtherClaims(t *testing.T) {
 	require.Zero(t, state.metricsGeneration("claim-c"))
 	require.Equal(t, before, scrape())
 	err = state.Unprepare("claim-a")
-	state.checkpointEncoder = encoder
+	state.checkpoints = checkpoints
 	require.ErrorContains(t, err, "injected checkpoint failure")
 	require.Equal(t, a, state.metricsGeneration("claim-a"))
 	require.Equal(t, b, state.metricsGeneration("claim-b"))

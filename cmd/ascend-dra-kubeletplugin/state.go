@@ -118,9 +118,7 @@ type DeviceState struct {
 	manager             *AscendManager
 	cdi                 *CDIHandler
 	allocatable         AllocatableDevices
-	checkpointPath      string
-	checkpointDecoder   runtime.Decoder
-	checkpointEncoder   runtime.Encoder
+	checkpoints         checkpointStore
 	vnpuManager         *VNPUManager
 	libvNPUHostPath     string
 }
@@ -162,21 +160,18 @@ func NewDeviceState(config *Config) (*DeviceState, error) {
 		return nil, fmt.Errorf("unable to create CDI spec file for common edits: %v", err)
 	}
 
-	checkpointPath := filepath.Join(config.DriverPluginPath(), DriverPluginCheckpointFile)
-	checkpointDecoder, checkpointEncoder := checkpointSerializer()
-	if err := migrateLegacyCheckpoint(checkpointPath, checkpointEncoder); err != nil {
-		return nil, fmt.Errorf("unable to migrate legacy checkpoint: %w", err)
+	checkpoints, err := newCheckpointStore(config.DriverPluginPath())
+	if err != nil {
+		return nil, err
 	}
 
 	state := &DeviceState{
-		manager:           manager,
-		cdi:               cdi,
-		allocatable:       allocatable,
-		checkpointPath:    checkpointPath,
-		checkpointDecoder: checkpointDecoder,
-		checkpointEncoder: checkpointEncoder,
-		vnpuManager:       vnpuManager,
-		libvNPUHostPath:   defaultLibvNPUHostPath,
+		manager:         manager,
+		cdi:             cdi,
+		allocatable:     allocatable,
+		checkpoints:     checkpoints,
+		vnpuManager:     vnpuManager,
+		libvNPUHostPath: defaultLibvNPUHostPath,
 	}
 
 	if vnpuManager != nil {
@@ -187,7 +182,7 @@ func NewDeviceState(config *Config) (*DeviceState, error) {
 		})
 	}
 
-	if _, err := os.Stat(checkpointPath); err == nil {
+	if _, err := os.Stat(filepath.Join(config.DriverPluginPath(), DriverPluginCheckpointFile)); err == nil {
 		checkpoint, err := state.getCheckpoint()
 		if err != nil {
 			return nil, fmt.Errorf("restore prepared claims: %w", err)

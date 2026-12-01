@@ -19,18 +19,17 @@ package main
 import (
 	"context"
 	"errors"
-	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	checkpointapi "github.com/fishing-agents/dra-lib/api/checkpoint"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	resourceapi "k8s.io/api/resource/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
-	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/dynamic-resource-allocation/kubeletplugin"
 	"k8s.io/dynamic-resource-allocation/resourceslice"
@@ -42,11 +41,11 @@ import (
 	"github.com/Project-HAMi/hami-dra-driver/pkg/featuregates"
 )
 
-type failingCheckpointEncoder struct {
-	runtime.Encoder
+type failingCheckpointStore struct {
+	checkpointStore
 }
 
-func (failingCheckpointEncoder) Encode(runtime.Object, io.Writer) error {
+func (failingCheckpointStore) Write(*checkpointapi.Checkpoint) error {
 	return errors.New("injected checkpoint failure")
 }
 
@@ -266,7 +265,7 @@ func TestLibvNPUPrepareRollsBackCDIAndLocalShmemWhenCheckpointFails(t *testing.T
 	driver, _, cdiRoot := newMockE2EDriver(t)
 	claim := allocatedClaim("claim-libvnpu-failure", "uid-libvnpu-failure", "npu-0-0", nil)
 	claim.Status.Allocation.Devices.Results[0].ConsumedCapacity = libvNPUConsumedCapacity("1024Mi", 50)
-	driver.state.checkpointEncoder = failingCheckpointEncoder{driver.state.checkpointEncoder}
+	driver.state.checkpoints = failingCheckpointStore{driver.state.checkpoints}
 
 	_, err := driver.state.Prepare(claim)
 
